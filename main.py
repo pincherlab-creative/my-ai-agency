@@ -3,9 +3,7 @@ import logging
 import tempfile
 import random
 import asyncio
-import urllib.parse
 import json
-import aiohttp
 from datetime import datetime
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
@@ -17,7 +15,6 @@ import docx
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 DEEPSEEK_KEY = os.getenv("DEEPSEEK_KEY")
 GROQ_KEY = os.getenv("GROQ_KEY")
-HF_TOKEN = os.getenv("HF_TOKEN") # <--- Новый ключ для Hugging Face
 
 ADMIN_ID = 7172384171 
 DATA_DIR = "/data"
@@ -32,7 +29,7 @@ dp = Dispatcher()
 
 SYSTEM_PROMPT = """Ты — PincherLab, цифровое рекламное агентство полного цикла. 
 Твоя команда: Менеджер (Даша), Креативный директор (Саша), Копирайтер (Паша), Арт-директор (Наташа), Дизайнер (Глаша).
-Если к тебе обращаются по имени, отвечай от лица этого специалиста. Если просто ставят задачу — отвечай как Даша."""
+Отвечай профессионально, но живо."""
 
 active_client = {}
 
@@ -74,6 +71,34 @@ def create_word_document(text: str) -> str:
     file_path = "report.docx"
     doc.save(file_path)
     return file_path
+
+# --- НОВАЯ ФУНКЦИЯ ДЛЯ ВЫЖИМКИ ИЗ ИСТОРИИ ---
+async def summarize_history(client_name, history):
+    if len(history) < 12: # Если история короткая, ничего не делаем
+        return history
+    
+    # Берем старые сообщения (все, кроме последних 6)
+    old_messages = history[:-6]
+    text_to_summarize = "\n".join([f"{msg['role']}: {msg['content']}" for msg in old_messages])
+    
+    prompt = f"Сделай краткую выжимку (резюме) этого диалога с клиентом. Выдели главное: о чем договорились, какие детали брифа важны, какие идеи обсуждали. Пиши тезисно.\n\nДиалог:\n{text_to_summarize}"
+    
+    try:
+        response = client.chat.completions.create(
+            model="deepseek-chat",
+            messages=[{"role": "user", "content": prompt}]
+        )
+        summary = response.choices[0].message.content
+        
+        # Формируем новую историю: выжимка + последние 6 сообщений
+        new_history = [{"role": "system", "content": f"[КРАТКОЕ РЕЗЮМЕ ПРЕДЫДУЩЕГО ДИАЛОГА]:\n{summary}"}]
+        new_history.extend(history[-6:])
+        
+        save_history(client_name, new_history)
+        return new_history
+    except Exception as e:
+        print(f"Ошибка выжимки: {e}")
+        return history
 
 async def daily_report_scheduler():
     while True:
@@ -157,7 +182,7 @@ async def get_word_report(message: types.Message):
     user_id = message.from_user.id
     client_name = active_client.get(user_id)
     if not client_name:
-        await message.answer("Сначала выбери или создай клиента (/new_client или /switch).")
+        await message.answer("Сначала выбери или создай клиента.")
         return
     
     history = load_history(client_name)
@@ -199,7 +224,7 @@ async def handle_pdf(message: types.Message):
     user_id = message.from_user.id
     client_name = active_client.get(user_id)
     if not client_name:
-        await message.answer("Сначала выбери клиента (/new_client или /switch).")
+        await message.answer("Сначала выбери клиента.")
         return
     
     await message.answer("📄 Читаю PDF-файл...")
@@ -228,7 +253,7 @@ async def handle_voice(message: types.Message):
     user_id = message.from_user.id
     client_name = active_client.get(user_id)
     if not client_name:
-        await message.answer("Сначала выбери клиента (/new_client или /switch).")
+        await message.answer("Сначала выбери клиента.")
         return
         
     await message.answer("🎤 Слушаю голосовое...")
@@ -248,7 +273,6 @@ async def handle_voice(message: types.Message):
     except Exception as e:
         await message.answer(f"Ошибка распознавания: {e}")
 
-# --- ГЕНЕРАЦИЯ КАРТИНОК ЧЕРЕЗ HUGGING FACE ---
 @dp.message()
 async def handle_message(message: types.Message):
     user_id = message.from_user.id
@@ -257,50 +281,8 @@ async def handle_message(message: types.Message):
         await message.answer("Сначала выбери клиента (/new_client или /switch).")
         return
     
-    text = message.text.lower()
-    
-    if "нарисуй" in text or "сгенерируй" in text or "визуал" in text:
-        await message.answer("🎨 Наташа (Арт-директор) придумывает концепт...")
-        
-        # Просим DeepSeek сделать промпт
-        prompt_for_ai = f"Создай детальный промпт на английском для нейросети-художника (без текста на картинке). Запрос: {message.text}. Ответь только английским текстом промпта."
-        
-        try:
-            response = client.chat.completions.create(
-                model="deepseek-chat",
-                messages=[{"role": "user", "content": prompt_for_ai}]
-            )
-            english_prompt = response.choices[0].message.content.strip()
-            
-            # Запрос к Hugging Face
-            API_URL = "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell"
-            headers = {"Authorization": f"Bearer {HF_TOKEN}"}
-            payload = {"inputs": english_prompt}
-            
-            async with aiohttp.ClientSession() as session:
-                async with session.post(API_URL, headers=headers, json=payload, timeout=60) as resp:
-                    if resp.status == 200:
-                        img_data = await resp.read()
-                        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as temp_img:
-                            temp_img.write(img_data)
-                            temp_img_name = temp_img.name
-                        
-                        photo = FSInputFile(temp_img_name, filename="concept.png")
-                        await message.answer_photo(
-                            photo=photo, 
-                            caption=f"Визуальный концепт от Наташи готов! 🎨\n\n_Промпт: {english_prompt}_", 
-                            parse_mode="Markdown"
-                        )
-                        os.remove(temp_img_name)
-                    else:
-                        error_text = await resp.text()
-                        await message.answer(f"Ошибка Hugging Face: {error_text}")
-                        
-        except Exception as e:
-            await message.answer(f"Ошибка: {e}")
-    else:
-        await message.answer("Даша (Менеджер) думает...")
-        await process_text(message, message.text, user_id, client_name)
+    await message.answer("Даша (Менеджер) думает...")
+    await process_text(message, message.text, user_id, client_name)
 
 async def process_text(message: types.Message, text: str, user_id: int, client_name: str):
     try:
@@ -308,6 +290,10 @@ async def process_text(message: types.Message, text: str, user_id: int, client_n
         full_system_prompt = f"{SYSTEM_PROMPT}\n\nБаза знаний:\n{knowledge}\n\nКлиент: {client_name}"
         
         history = load_history(client_name)
+        
+        # ДЕЛАЕМ ВЫЖИМКУ, ЕСЛИ ИСТОРИЯ СЛИШКОМ ДЛИННАЯ
+        history = await summarize_history(client_name, history)
+        
         messages = [{"role": "system", "content": full_system_prompt}]
         
         for msg in history[-10:]:
