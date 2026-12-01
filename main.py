@@ -5,6 +5,7 @@ import random
 import asyncio
 import urllib.parse
 import json
+import aiohttp
 from datetime import datetime
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
@@ -16,6 +17,7 @@ import docx
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 DEEPSEEK_KEY = os.getenv("DEEPSEEK_KEY")
 GROQ_KEY = os.getenv("GROQ_KEY")
+HF_TOKEN = os.getenv("HF_TOKEN") # <--- Новый ключ для Hugging Face
 
 ADMIN_ID = 7172384171 
 DATA_DIR = "/data"
@@ -28,19 +30,9 @@ audio_client = OpenAI(api_key=GROQ_KEY, base_url="https://api.groq.com/openai/v1
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
-# ОБНОВЛЕННЫЙ СИСТЕМНЫЙ ПРОМПТ
 SYSTEM_PROMPT = """Ты — PincherLab, цифровое рекламное агентство полного цикла. 
-Твоя команда состоит из профессионалов с именами:
-- Менеджер: Даша (Ведет проект, общается с клиентом, задает вопросы по брифу).
-- Креативный директор: Саша (Ищет большие идеи, инсайты).
-- Копирайтер: Паша (Пишет тексты, слоганы, нейминг).
-- Арт-директор: Наташа (Отвечает за визуальный стиль, референсы).
-- Дизайнер: Глаша (Описывает макеты).
-- SMM-менеджер, Таргетолог, Стратег (подключаются по запросу).
-
-ПРАВИЛО РОЛЕЙ: Внимательно смотри на то, как к тебе обращается Владелец. Если он пишет "Саша, придумай...", "Паша, напиши...", "Даша, задай вопросы...", ты должен отвечать ИСКЛЮЧИТЕЛЬНО от лица этого специалиста (используя его экспертизу). Если Владелец просто ставит задачу, отвечай как Даша (Менеджер) и веди бриф.
-
-Твоя задача: решать бизнес-задачи клиента, а не просто угождать. Отвечай профессионально, но живо."""
+Твоя команда: Менеджер (Даша), Креативный директор (Саша), Копирайтер (Паша), Арт-директор (Наташа), Дизайнер (Глаша).
+Если к тебе обращаются по имени, отвечай от лица этого специалиста. Если просто ставят задачу — отвечай как Даша."""
 
 active_client = {}
 
@@ -49,7 +41,6 @@ TOPICS = [
     "Как работают лучшие рекламные кампании на фестивале Каннские Львы",
     "Психология потребителя: почему люди покупают",
     "Нейминг: как создавать бренды, которые запоминаются",
-    "Визуальные тренды в дизайне: минимализм против максимализма"
 ]
 
 def get_client_file(client_name):
@@ -107,6 +98,7 @@ async def send_daily_report(chat_id: int):
     except Exception as e:
         print(f"Ошибка отчета: {e}")
 
+# --- КОМАНДЫ ---
 @dp.message(Command("clients"))
 async def list_clients(message: types.Message):
     if not os.path.exists(DATA_DIR):
@@ -128,7 +120,7 @@ async def new_client(message: types.Message):
     client_name = parts[1].strip()
     active_client[message.from_user.id] = client_name
     save_history(client_name, [])
-    await message.answer(f"✅ Клиент *{client_name}* создан и выбран. Даша (Менеджер) готова к работе!", parse_mode="Markdown")
+    await message.answer(f"✅ Клиент *{client_name}* создан и выбран.", parse_mode="Markdown")
 
 @dp.message(Command("switch"))
 async def switch_client(message: types.Message):
@@ -143,14 +135,21 @@ async def switch_client(message: types.Message):
     else:
         await message.answer(f"Клиент *{client_name}* не найден. Создай его через /new_client", parse_mode="Markdown")
 
-@dp.message(Command("id"))
-async def get_id(message: types.Message):
-    await message.answer(f"Твой Telegram ID: `{message.from_user.id}`", parse_mode="Markdown")
-
-@dp.message(Command("report"))
-async def manual_report(message: types.Message):
-    await message.answer("🧠 Саша (Креативный директор) изучает новые тренды...")
-    await send_daily_report(message.from_user.id)
+@dp.message(Command("delete_client"))
+async def delete_client(message: types.Message):
+    parts = message.text.split(maxsplit=1)
+    if len(parts) < 2:
+        await message.answer("Напиши имя клиента: /delete_client Кофейня")
+        return
+    client_name = parts[1].strip()
+    file_path = get_client_file(client_name)
+    if os.path.exists(file_path):
+        os.remove(file_path)
+        if active_client.get(message.from_user.id) == client_name:
+            active_client[message.from_user.id] = None
+        await message.answer(f"🗑️ Клиент *{client_name}* удален.", parse_mode="Markdown")
+    else:
+        await message.answer(f"Клиент *{client_name}* не найден.")
 
 @dp.message(Command("word"))
 async def get_word_report(message: types.Message):
@@ -166,7 +165,7 @@ async def get_word_report(message: types.Message):
         last_answer = history[-1]["content"]
         file_path = create_word_document(last_answer)
         document = FSInputFile(file_path, filename=f"{client_name}_Report.docx")
-        await message.answer_document(document, caption=f"Документ для клиента {client_name} готов!")
+        await message.answer_document(document, caption=f"Документ готов!")
         os.remove(file_path)
     else:
         await message.answer("По этому клиенту пока нет ответов.")
@@ -176,11 +175,12 @@ async def start(message: types.Message):
     active_client[message.from_user.id] = None
     await message.answer(
         "👋 Привет! Я твое ИИ-агентство *PincherLab*.\n\n"
-        "Наша команда: Даша, Саша, Паша, Наташа, Глаша и другие.\n\n"
-        "Для работы создай клиента: `/new_client Имя`\n"
-        "Посмотреть всех: `/clients`\n"
-        "Переключиться: `/switch Имя`\n\n"
-        "А потом просто пиши задачи или отправляй голосовые!",
+        "Команды:\n"
+        "/new_client Имя — создать клиента\n"
+        "/switch Имя — переключиться\n"
+        "/clients — список всех\n"
+        "/word — последний ответ в Word\n"
+        "/delete_client Имя — удалить",
         parse_mode="Markdown"
     )
 
@@ -191,8 +191,9 @@ async def reset(message: types.Message):
         save_history(client_name, [])
         await message.answer(f"🧹 Память клиента *{client_name}* очищена.", parse_mode="Markdown")
     else:
-        await message.answer("🧹 Память очищена. Начинаем новый проект. Какая задача?")
+        await message.answer("🧹 Память очищена.")
 
+# --- ОБРАБОТЧИКИ ---
 @dp.message(lambda message: message.document and message.document.mime_type == "application/pdf")
 async def handle_pdf(message: types.Message):
     user_id = message.from_user.id
@@ -247,6 +248,7 @@ async def handle_voice(message: types.Message):
     except Exception as e:
         await message.answer(f"Ошибка распознавания: {e}")
 
+# --- ГЕНЕРАЦИЯ КАРТИНОК ЧЕРЕЗ HUGGING FACE ---
 @dp.message()
 async def handle_message(message: types.Message):
     user_id = message.from_user.id
@@ -259,35 +261,43 @@ async def handle_message(message: types.Message):
     
     if "нарисуй" in text or "сгенерируй" in text or "визуал" in text:
         await message.answer("🎨 Наташа (Арт-директор) придумывает концепт...")
-        prompt_for_ai = f"""
-        Ты — арт-директор. Создай детальный промпт на английском языке для нейросети-художника. 
-        Задача: нарисовать красивый визуал (фон, атмосферу, предметы) для рекламы. 
-        ВАЖНО: НИКАКОГО ТЕКСТА, букв или надписей на картинке. Только визуальный образ.
-        Запрос клиента: {message.text}
-        Ответь ТОЛЬКО английским текстом промпта.
-        """
+        
+        # Просим DeepSeek сделать промпт
+        prompt_for_ai = f"Создай детальный промпт на английском для нейросети-художника (без текста на картинке). Запрос: {message.text}. Ответь только английским текстом промпта."
+        
         try:
             response = client.chat.completions.create(
                 model="deepseek-chat",
                 messages=[{"role": "user", "content": prompt_for_ai}]
             )
             english_prompt = response.choices[0].message.content.strip()
-            encoded_prompt = urllib.parse.quote(english_prompt)
-            image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=1024&nologo=true&model=flux"
             
-            await message.answer_photo(
-                photo=image_url, 
-                caption=f"Визуальный концепт от Наташи готов! 🎨\n\n_Промпт: {english_prompt}_", 
-                parse_mode="Markdown"
-            )
+            # Запрос к Hugging Face
+            API_URL = "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell"
+            headers = {"Authorization": f"Bearer {HF_TOKEN}"}
+            payload = {"inputs": english_prompt}
             
-            history = load_history(client_name)
-            history.append({"role": "user", "content": message.text})
-            history.append({"role": "assistant", "content": f"[Сгенерирован визуал] {english_prompt}"})
-            save_history(client_name, history)
-            
+            async with aiohttp.ClientSession() as session:
+                async with session.post(API_URL, headers=headers, json=payload, timeout=60) as resp:
+                    if resp.status == 200:
+                        img_data = await resp.read()
+                        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as temp_img:
+                            temp_img.write(img_data)
+                            temp_img_name = temp_img.name
+                        
+                        photo = FSInputFile(temp_img_name, filename="concept.png")
+                        await message.answer_photo(
+                            photo=photo, 
+                            caption=f"Визуальный концепт от Наташи готов! 🎨\n\n_Промпт: {english_prompt}_", 
+                            parse_mode="Markdown"
+                        )
+                        os.remove(temp_img_name)
+                    else:
+                        error_text = await resp.text()
+                        await message.answer(f"Ошибка Hugging Face: {error_text}")
+                        
         except Exception as e:
-            await message.answer(f"Ошибка рисования: {e}")
+            await message.answer(f"Ошибка: {e}")
     else:
         await message.answer("Даша (Менеджер) думает...")
         await process_text(message, message.text, user_id, client_name)
@@ -295,7 +305,7 @@ async def handle_message(message: types.Message):
 async def process_text(message: types.Message, text: str, user_id: int, client_name: str):
     try:
         knowledge = get_knowledge_base()
-        full_system_prompt = f"{SYSTEM_PROMPT}\n\nВот наша база знаний:\n{knowledge}\n\nТы сейчас работаешь над проектом клиента: {client_name}"
+        full_system_prompt = f"{SYSTEM_PROMPT}\n\nБаза знаний:\n{knowledge}\n\nКлиент: {client_name}"
         
         history = load_history(client_name)
         messages = [{"role": "system", "content": full_system_prompt}]
