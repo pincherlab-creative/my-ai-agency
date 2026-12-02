@@ -185,7 +185,6 @@ async def summarize_history(client_name, history):
         print(f"Ошибка выжимки: {e}")
         return history
 
-# --- ВОЗВРАЩАЕМ ФУНКЦИЮ УТРЕННЕГО ОТЧЕТА ---
 async def daily_report_scheduler():
     while True:
         now = datetime.now()
@@ -209,7 +208,6 @@ async def send_daily_report(chat_id: int):
     except Exception as e:
         print(f"Ошибка отчета: {e}")
 
-# --- КОМАНДЫ ---
 @dp.message(Command("clients"))
 async def list_clients(message: types.Message):
     files = get_all_clients()
@@ -217,7 +215,7 @@ async def list_clients(message: types.Message):
         await message.answer("Пока нет ни одного клиента.")
     else:
         client_list = "\n".join([f"• {f}" for f in files])
-        await message.answer(f"📁 *Твои клиенты:*\n{client_list}", parse_mode="Markdown")
+        await message.answer(f"📁 Твои клиенты:\n{client_list}") # <--- Исправлено
 
 @dp.message(Command("new_client"))
 async def new_client(message: types.Message):
@@ -228,7 +226,7 @@ async def new_client(message: types.Message):
     client_name = parts[1].strip()
     active_client[message.from_user.id] = client_name
     save_history(client_name, [])
-    await message.answer(f"✅ Клиент *{client_name}* создан и выбран (база данных).", parse_mode="Markdown")
+    await message.answer(f"✅ Клиент {client_name} создан и выбран (база данных).")
 
 @dp.message(Command("switch"))
 async def switch_client(message: types.Message):
@@ -239,9 +237,9 @@ async def switch_client(message: types.Message):
     client_name = parts[1].strip()
     if client_name in get_all_clients():
         active_client[message.from_user.id] = client_name
-        await message.answer(f"🔄 Переключился на клиента *{client_name}*.", parse_mode="Markdown")
+        await message.answer(f"🔄 Переключился на клиента {client_name}.")
     else:
-        await message.answer(f"Клиент *{client_name}* не найден. Создай его через /new_client", parse_mode="Markdown")
+        await message.answer(f"Клиент {client_name} не найден. Создай его через /new_client")
 
 @dp.message(Command("delete_client"))
 async def delete_client(message: types.Message):
@@ -254,9 +252,9 @@ async def delete_client(message: types.Message):
         delete_client_db(client_name)
         if active_client.get(message.from_user.id) == client_name:
             active_client[message.from_user.id] = None
-        await message.answer(f"🗑️ Клиент *{client_name}* удален из базы данных.", parse_mode="Markdown")
+        await message.answer(f"🗑️ Клиент {client_name} удален из базы данных.")
     else:
-        await message.answer(f"Клиент *{client_name}* не найден.")
+        await message.answer(f"Клиент {client_name} не найден.")
 
 @dp.message(Command("word"))
 async def get_word_report(message: types.Message):
@@ -319,7 +317,7 @@ async def get_ppt_report(message: types.Message):
         except Exception as e:
             await message.answer(f"Ошибка создания PPTX: {e}")
     else:
-        await message.answer("По этому клиенту пока нет ответов.")
+        await message.answer("По этому клиенту пока нет ответов. Сначала попроси Сашу написать стратегию.")
 
 @dp.message(Command("start"))
 async def start(message: types.Message):
@@ -342,7 +340,7 @@ async def reset(message: types.Message):
     client_name = active_client.get(message.from_user.id)
     if client_name:
         save_history(client_name, [])
-        await message.answer(f"🧹 Память клиента *{client_name}* очищена.", parse_mode="Markdown")
+        await message.answer(f"🧹 Память клиента {client_name} очищена.")
     else:
         await message.answer("🧹 Память очищена.")
 
