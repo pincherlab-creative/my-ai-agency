@@ -11,6 +11,8 @@ from aiogram.types import FSInputFile
 from openai import OpenAI
 from pypdf import PdfReader
 import docx
+from reportlab.lib.pagesizes import letter # <--- Для PDF
+from reportlab.pdfgen import canvas
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 DEEPSEEK_KEY = os.getenv("DEEPSEEK_KEY")
@@ -72,12 +74,43 @@ def create_word_document(text: str) -> str:
     doc.save(file_path)
     return file_path
 
-# --- НОВАЯ ФУНКЦИЯ ДЛЯ ВЫЖИМКИ ИЗ ИСТОРИИ ---
+# --- НОВАЯ ФУНКЦИЯ ДЛЯ СОЗДАНИЯ PDF ---
+def create_pdf_document(text: str, client_name: str) -> str:
+    file_path = f"{client_name}_Offer.pdf"
+    c = canvas.Canvas(file_path, pagesize=letter)
+    width, height = letter
+    
+    # Заголовок
+    c.setFont("Helvetica-Bold", 16)
+    c.drawString(50, height - 50, f"PincherLab: Коммерческое предложение для {client_name}")
+    
+    # Текст
+    c.setFont("Helvetica", 11)
+    text_object = c.beginText(50, height - 80)
+    text_object.setLeading(14) # Межстрочный интервал
+    
+    # Разбиваем текст на строки, чтобы влезло в PDF
+    lines = text.split('\n')
+    for line in lines:
+        # Простая разбивка длинных строк
+        words = line.split(' ')
+        current_line = ""
+        for word in words:
+            if len(current_line) + len(word) < 80:
+                current_line += word + " "
+            else:
+                text_object.textLine(current_line)
+                current_line = word + " "
+        text_object.textLine(current_line)
+        
+    c.drawText(text_object)
+    c.save()
+    return file_path
+
 async def summarize_history(client_name, history):
-    if len(history) < 12: # Если история короткая, ничего не делаем
+    if len(history) < 12:
         return history
     
-    # Берем старые сообщения (все, кроме последних 6)
     old_messages = history[:-6]
     text_to_summarize = "\n".join([f"{msg['role']}: {msg['content']}" for msg in old_messages])
     
@@ -89,39 +122,13 @@ async def summarize_history(client_name, history):
             messages=[{"role": "user", "content": prompt}]
         )
         summary = response.choices[0].message.content
-        
-        # Формируем новую историю: выжимка + последние 6 сообщений
-        new_history = [{"role": "system", "content": f"[КРАТКОЕ РЕЗЮМЕ ПРЕДЫДУЩЕГО ДИАЛОГА]:\n{summary}"}]
+        new_history = [{"role": "system", "content": f"[КРАТКОЕ РЕЗЮМЕ]:\n{summary}"}]
         new_history.extend(history[-6:])
-        
         save_history(client_name, new_history)
         return new_history
     except Exception as e:
         print(f"Ошибка выжимки: {e}")
         return history
-
-async def daily_report_scheduler():
-    while True:
-        now = datetime.now()
-        if now.hour == 9 and now.minute == 0:
-            await send_daily_report(ADMIN_ID)
-            await asyncio.sleep(60)
-        else:
-            await asyncio.sleep(30)
-
-async def send_daily_report(chat_id: int):
-    topic = random.choice(TOPICS)
-    prompt = f"Ты — Саша (Креативный директор). Проведи исследование на тему: '{topic}'. Напиши краткий отчет (до 1000 символов). Выдели 3 главных инсайта."
-    try:
-        response = client.chat.completions.create(model="deepseek-chat", messages=[{"role": "user", "content": prompt}])
-        report = response.choices[0].message.content
-        text = f"☀️ *Утренний отчет PincherLab*\n\n*Тема:* {topic}\n\n{report}"
-        max_length = 4000
-        for i in range(0, len(text), max_length):
-            chunk = text[i:i + max_length]
-            await bot.send_message(chat_id, chunk, parse_mode="Markdown")
-    except Exception as e:
-        print(f"Ошибка отчета: {e}")
 
 # --- КОМАНДЫ ---
 @dp.message(Command("clients"))
@@ -190,10 +197,33 @@ async def get_word_report(message: types.Message):
         last_answer = history[-1]["content"]
         file_path = create_word_document(last_answer)
         document = FSInputFile(file_path, filename=f"{client_name}_Report.docx")
-        await message.answer_document(document, caption=f"Документ готов!")
+        await message.answer_document(document, caption=f"Документ Word готов!")
         os.remove(file_path)
     else:
         await message.answer("По этому клиенту пока нет ответов.")
+
+# --- КОМАНДА ДЛЯ PDF ---
+@dp.message(Command("pdf"))
+async def get_pdf_report(message: types.Message):
+    await message.answer("📄 Готовлю красивое PDF-предложение для клиента...")
+    user_id = message.from_user.id
+    client_name = active_client.get(user_id)
+    if not client_name:
+        await message.answer("Сначала выбери или создай клиента.")
+        return
+    
+    history = load_history(client_name)
+    if len(history) > 1:
+        last_answer = history[-1]["content"]
+        try:
+            file_path = create_pdf_document(last_answer, client_name)
+            document = FSInputFile(file_path, filename=f"{client_name}_Offer.pdf")
+            await message.answer_document(document, caption=f"PDF-предложение для {client_name} готово! 📄")
+            os.remove(file_path)
+        except Exception as e:
+            await message.answer(f"Ошибка создания PDF: {e}")
+    else:
+        await message.answer("По этому клиенту пока нет ответов. Сначала попроси написать стратегию.")
 
 @dp.message(Command("start"))
 async def start(message: types.Message):
@@ -205,6 +235,7 @@ async def start(message: types.Message):
         "/switch Имя — переключиться\n"
         "/clients — список всех\n"
         "/word — последний ответ в Word\n"
+        "/pdf — последний ответ в PDF\n"
         "/delete_client Имя — удалить",
         parse_mode="Markdown"
     )
@@ -290,8 +321,6 @@ async def process_text(message: types.Message, text: str, user_id: int, client_n
         full_system_prompt = f"{SYSTEM_PROMPT}\n\nБаза знаний:\n{knowledge}\n\nКлиент: {client_name}"
         
         history = load_history(client_name)
-        
-        # ДЕЛАЕМ ВЫЖИМКУ, ЕСЛИ ИСТОРИЯ СЛИШКОМ ДЛИННАЯ
         history = await summarize_history(client_name, history)
         
         messages = [{"role": "system", "content": full_system_prompt}]
