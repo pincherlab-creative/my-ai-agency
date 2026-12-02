@@ -11,8 +11,10 @@ from aiogram.types import FSInputFile
 from openai import OpenAI
 from pypdf import PdfReader
 import docx
-from reportlab.lib.pagesizes import letter # <--- Для PDF
+from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
+from pptx import Presentation # <--- Библиотека для PowerPoint
+from pptx.util import Inches, Pt
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 DEEPSEEK_KEY = os.getenv("DEEPSEEK_KEY")
@@ -74,25 +76,17 @@ def create_word_document(text: str) -> str:
     doc.save(file_path)
     return file_path
 
-# --- НОВАЯ ФУНКЦИЯ ДЛЯ СОЗДАНИЯ PDF ---
 def create_pdf_document(text: str, client_name: str) -> str:
     file_path = f"{client_name}_Offer.pdf"
     c = canvas.Canvas(file_path, pagesize=letter)
     width, height = letter
-    
-    # Заголовок
     c.setFont("Helvetica-Bold", 16)
     c.drawString(50, height - 50, f"PincherLab: Коммерческое предложение для {client_name}")
-    
-    # Текст
     c.setFont("Helvetica", 11)
     text_object = c.beginText(50, height - 80)
-    text_object.setLeading(14) # Межстрочный интервал
-    
-    # Разбиваем текст на строки, чтобы влезло в PDF
+    text_object.setLeading(14)
     lines = text.split('\n')
     for line in lines:
-        # Простая разбивка длинных строк
         words = line.split(' ')
         current_line = ""
         for word in words:
@@ -102,9 +96,46 @@ def create_pdf_document(text: str, client_name: str) -> str:
                 text_object.textLine(current_line)
                 current_line = word + " "
         text_object.textLine(current_line)
-        
     c.drawText(text_object)
     c.save()
+    return file_path
+
+# --- НОВАЯ ФУНКЦИЯ ДЛЯ СОЗДАНИЯ ПРЕЗЕНТАЦИИ ---
+def create_presentation(text: str, client_name: str) -> str:
+    prs = Presentation()
+    
+    # Титульный слайд
+    title_slide_layout = prs.slide_layouts[0]
+    slide = prs.slides.add_slide(title_slide_layout)
+    title = slide.shapes.title
+    subtitle = slide.placeholders[1]
+    title.text = f"Стратегия для {client_name}"
+    subtitle.text = "Подготовлено агентством PincherLab"
+    
+    # Разбиваем текст на слайды (по абзацам)
+    paragraphs = [p for p in text.split('\n') if p.strip()]
+    
+    # Пытаемся разбить по 3-4 пункта на слайд
+    for i in range(0, len(paragraphs), 4):
+        bullet_slide_layout = prs.slide_layouts[1]
+        slide = prs.slides.add_slide(bullet_slide_layout)
+        shapes = slide.shapes
+        title_shape = shapes.title
+        
+        # Первый абзац делаем заголовком слайда
+        title_shape.text = paragraphs[i][:50] 
+        
+        body_shape = shapes.placeholders[1]
+        tf = body_shape.text_frame
+        
+        # Остальные абзацы - в список
+        for p in paragraphs[i+1:i+4]:
+            p_obj = tf.add_paragraph()
+            p_obj.text = p
+            p_obj.level = 0
+            
+    file_path = f"{client_name}_Presentation.pptx"
+    prs.save(file_path)
     return file_path
 
 async def summarize_history(client_name, history):
@@ -202,10 +233,9 @@ async def get_word_report(message: types.Message):
     else:
         await message.answer("По этому клиенту пока нет ответов.")
 
-# --- КОМАНДА ДЛЯ PDF ---
 @dp.message(Command("pdf"))
 async def get_pdf_report(message: types.Message):
-    await message.answer("📄 Готовлю красивое PDF-предложение для клиента...")
+    await message.answer("📄 Готовлю красивое PDF-предложение...")
     user_id = message.from_user.id
     client_name = active_client.get(user_id)
     if not client_name:
@@ -218,12 +248,35 @@ async def get_pdf_report(message: types.Message):
         try:
             file_path = create_pdf_document(last_answer, client_name)
             document = FSInputFile(file_path, filename=f"{client_name}_Offer.pdf")
-            await message.answer_document(document, caption=f"PDF-предложение для {client_name} готово! 📄")
+            await message.answer_document(document, caption=f"PDF-предложение готово!")
             os.remove(file_path)
         except Exception as e:
             await message.answer(f"Ошибка создания PDF: {e}")
     else:
-        await message.answer("По этому клиенту пока нет ответов. Сначала попроси написать стратегию.")
+        await message.answer("По этому клиенту пока нет ответов.")
+
+# --- КОМАНДА ДЛЯ ПРЕЗЕНТАЦИИ ---
+@dp.message(Command("ppt"))
+async def get_ppt_report(message: types.Message):
+    await message.answer("📊 Собираю презентацию (это займет немного больше времени)...")
+    user_id = message.from_user.id
+    client_name = active_client.get(user_id)
+    if not client_name:
+        await message.answer("Сначала выбери или создай клиента.")
+        return
+    
+    history = load_history(client_name)
+    if len(history) > 1:
+        last_answer = history[-1]["content"]
+        try:
+            file_path = create_presentation(last_answer, client_name)
+            document = FSInputFile(file_path, filename=f"{client_name}_Presentation.pptx")
+            await message.answer_document(document, caption=f"Презентация для {client_name} готова! 📊")
+            os.remove(file_path)
+        except Exception as e:
+            await message.answer(f"Ошибка создания PPTX: {e}")
+    else:
+        await message.answer("По этому клиенту пока нет ответов. Сначала попроси Сашу написать стратегию.")
 
 @dp.message(Command("start"))
 async def start(message: types.Message):
@@ -236,6 +289,7 @@ async def start(message: types.Message):
         "/clients — список всех\n"
         "/word — последний ответ в Word\n"
         "/pdf — последний ответ в PDF\n"
+        "/ppt — последний ответ в PowerPoint\n"
         "/delete_client Имя — удалить",
         parse_mode="Markdown"
     )
