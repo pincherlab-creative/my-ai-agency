@@ -4,6 +4,7 @@ import tempfile
 import random
 import asyncio
 import json
+import sqlite3
 from datetime import datetime
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
@@ -13,8 +14,7 @@ from pypdf import PdfReader
 import docx
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
-from pptx import Presentation # <--- Библиотека для PowerPoint
-from pptx.util import Inches, Pt
+from pptx import Presentation
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 DEEPSEEK_KEY = os.getenv("DEEPSEEK_KEY")
@@ -22,6 +22,7 @@ GROQ_KEY = os.getenv("GROQ_KEY")
 
 ADMIN_ID = 7172384171 
 DATA_DIR = "/data"
+DB_PATH = os.path.join(DATA_DIR, "agency.db")
 
 logging.basicConfig(level=logging.INFO)
 
@@ -44,22 +45,59 @@ TOPICS = [
     "Нейминг: как создавать бренды, которые запоминаются",
 ]
 
-def get_client_file(client_name):
+# --- НОВАЯ БАЗА ДАННЫХ SQLITE ---
+def init_db():
     if not os.path.exists(DATA_DIR):
         os.makedirs(DATA_DIR)
-    return os.path.join(DATA_DIR, f"{client_name}.json")
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS clients (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE,
+            history TEXT
+        )
+    ''')
+    conn.commit()
+    conn.close()
 
 def save_history(client_name, history):
-    with open(get_client_file(client_name), "w", encoding="utf-8") as f:
-        json.dump(history, f, ensure_ascii=False, indent=2)
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    history_json = json.dumps(history, ensure_ascii=False)
+    cursor.execute('''
+        INSERT INTO clients (name, history) VALUES (?, ?)
+        ON CONFLICT(name) DO UPDATE SET history=excluded.history
+    ''', (client_name, history_json))
+    conn.commit()
+    conn.close()
 
 def load_history(client_name):
-    file_path = get_client_file(client_name)
-    if os.path.exists(file_path):
-        with open(file_path, "r", encoding="utf-8") as f:
-            return json.load(f)
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute('SELECT history FROM clients WHERE name = ?', (client_name,))
+    row = cursor.fetchone()
+    conn.close()
+    if row:
+        return json.loads(row[0])
     return []
 
+def get_all_clients():
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute('SELECT name FROM clients')
+    rows = cursor.fetchall()
+    conn.close()
+    return [row[0] for row in rows]
+
+def delete_client_db(client_name):
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute('DELETE FROM clients WHERE name = ?', (client_name,))
+    conn.commit()
+    conn.close()
+
+# --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ДЛЯ ФАЙЛОВ ---
 def get_knowledge_base():
     try:
         with open("knowledge.txt", "r", encoding="utf-8") as f:
@@ -100,11 +138,8 @@ def create_pdf_document(text: str, client_name: str) -> str:
     c.save()
     return file_path
 
-# --- НОВАЯ ФУНКЦИЯ ДЛЯ СОЗДАНИЯ ПРЕЗЕНТАЦИИ ---
 def create_presentation(text: str, client_name: str) -> str:
     prs = Presentation()
-    
-    # Титульный слайд
     title_slide_layout = prs.slide_layouts[0]
     slide = prs.slides.add_slide(title_slide_layout)
     title = slide.shapes.title
@@ -112,23 +147,15 @@ def create_presentation(text: str, client_name: str) -> str:
     title.text = f"Стратегия для {client_name}"
     subtitle.text = "Подготовлено агентством PincherLab"
     
-    # Разбиваем текст на слайды (по абзацам)
     paragraphs = [p for p in text.split('\n') if p.strip()]
-    
-    # Пытаемся разбить по 3-4 пункта на слайд
     for i in range(0, len(paragraphs), 4):
         bullet_slide_layout = prs.slide_layouts[1]
         slide = prs.slides.add_slide(bullet_slide_layout)
         shapes = slide.shapes
         title_shape = shapes.title
-        
-        # Первый абзац делаем заголовком слайда
         title_shape.text = paragraphs[i][:50] 
-        
         body_shape = shapes.placeholders[1]
         tf = body_shape.text_frame
-        
-        # Остальные абзацы - в список
         for p in paragraphs[i+1:i+4]:
             p_obj = tf.add_paragraph()
             p_obj.text = p
@@ -144,7 +171,6 @@ async def summarize_history(client_name, history):
     
     old_messages = history[:-6]
     text_to_summarize = "\n".join([f"{msg['role']}: {msg['content']}" for msg in old_messages])
-    
     prompt = f"Сделай краткую выжимку (резюме) этого диалога с клиентом. Выдели главное: о чем договорились, какие детали брифа важны, какие идеи обсуждали. Пиши тезисно.\n\nДиалог:\n{text_to_summarize}"
     
     try:
@@ -164,10 +190,7 @@ async def summarize_history(client_name, history):
 # --- КОМАНДЫ ---
 @dp.message(Command("clients"))
 async def list_clients(message: types.Message):
-    if not os.path.exists(DATA_DIR):
-        await message.answer("Пока нет ни одного клиента.")
-        return
-    files = [f.replace(".json", "") for f in os.listdir(DATA_DIR) if f.endswith(".json")]
+    files = get_all_clients()
     if not files:
         await message.answer("Пока нет ни одного клиента.")
     else:
@@ -183,7 +206,7 @@ async def new_client(message: types.Message):
     client_name = parts[1].strip()
     active_client[message.from_user.id] = client_name
     save_history(client_name, [])
-    await message.answer(f"✅ Клиент *{client_name}* создан и выбран.", parse_mode="Markdown")
+    await message.answer(f"✅ Клиент *{client_name}* создан и выбран (база данных).", parse_mode="Markdown")
 
 @dp.message(Command("switch"))
 async def switch_client(message: types.Message):
@@ -192,7 +215,7 @@ async def switch_client(message: types.Message):
         await message.answer("Напиши имя клиента: /switch Кофейня")
         return
     client_name = parts[1].strip()
-    if os.path.exists(get_client_file(client_name)):
+    if client_name in get_all_clients():
         active_client[message.from_user.id] = client_name
         await message.answer(f"🔄 Переключился на клиента *{client_name}*.", parse_mode="Markdown")
     else:
@@ -205,12 +228,11 @@ async def delete_client(message: types.Message):
         await message.answer("Напиши имя клиента: /delete_client Кофейня")
         return
     client_name = parts[1].strip()
-    file_path = get_client_file(client_name)
-    if os.path.exists(file_path):
-        os.remove(file_path)
+    if client_name in get_all_clients():
+        delete_client_db(client_name)
         if active_client.get(message.from_user.id) == client_name:
             active_client[message.from_user.id] = None
-        await message.answer(f"🗑️ Клиент *{client_name}* удален.", parse_mode="Markdown")
+        await message.answer(f"🗑️ Клиент *{client_name}* удален из базы данных.", parse_mode="Markdown")
     else:
         await message.answer(f"Клиент *{client_name}* не найден.")
 
@@ -255,10 +277,9 @@ async def get_pdf_report(message: types.Message):
     else:
         await message.answer("По этому клиенту пока нет ответов.")
 
-# --- КОМАНДА ДЛЯ ПРЕЗЕНТАЦИИ ---
 @dp.message(Command("ppt"))
 async def get_ppt_report(message: types.Message):
-    await message.answer("📊 Собираю презентацию (это займет немного больше времени)...")
+    await message.answer("📊 Собираю презентацию...")
     user_id = message.from_user.id
     client_name = active_client.get(user_id)
     if not client_name:
@@ -276,7 +297,7 @@ async def get_ppt_report(message: types.Message):
         except Exception as e:
             await message.answer(f"Ошибка создания PPTX: {e}")
     else:
-        await message.answer("По этому клиенту пока нет ответов. Сначала попроси Сашу написать стратегию.")
+        await message.answer("По этому клиенту пока нет ответов.")
 
 @dp.message(Command("start"))
 async def start(message: types.Message):
@@ -399,6 +420,7 @@ async def process_text(message: types.Message, text: str, user_id: int, client_n
         await message.answer(f"Ошибка мозга: {e}")
 
 async def main():
+    init_db() # <--- Инициализация базы данных при запуске
     asyncio.create_task(daily_report_scheduler())
     await dp.start_polling(bot)
 
