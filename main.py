@@ -45,7 +45,6 @@ TOPICS = [
     "Нейминг: как создавать бренды, которые запоминаются",
 ]
 
-# --- НОВАЯ БАЗА ДАННЫХ SQLITE ---
 def init_db():
     if not os.path.exists(DATA_DIR):
         os.makedirs(DATA_DIR)
@@ -97,7 +96,6 @@ def delete_client_db(client_name):
     conn.commit()
     conn.close()
 
-# --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ДЛЯ ФАЙЛОВ ---
 def get_knowledge_base():
     try:
         with open("knowledge.txt", "r", encoding="utf-8") as f:
@@ -186,6 +184,30 @@ async def summarize_history(client_name, history):
     except Exception as e:
         print(f"Ошибка выжимки: {e}")
         return history
+
+# --- ВОЗВРАЩАЕМ ФУНКЦИЮ УТРЕННЕГО ОТЧЕТА ---
+async def daily_report_scheduler():
+    while True:
+        now = datetime.now()
+        if now.hour == 9 and now.minute == 0:
+            await send_daily_report(ADMIN_ID)
+            await asyncio.sleep(60)
+        else:
+            await asyncio.sleep(30)
+
+async def send_daily_report(chat_id: int):
+    topic = random.choice(TOPICS)
+    prompt = f"Ты — Саша (Креативный директор). Проведи исследование на тему: '{topic}'. Напиши краткий отчет (до 1000 символов). Выдели 3 главных инсайта."
+    try:
+        response = client.chat.completions.create(model="deepseek-chat", messages=[{"role": "user", "content": prompt}])
+        report = response.choices[0].message.content
+        text = f"☀️ *Утренний отчет PincherLab*\n\n*Тема:* {topic}\n\n{report}"
+        max_length = 4000
+        for i in range(0, len(text), max_length):
+            chunk = text[i:i + max_length]
+            await bot.send_message(chat_id, chunk, parse_mode="Markdown")
+    except Exception as e:
+        print(f"Ошибка отчета: {e}")
 
 # --- КОМАНДЫ ---
 @dp.message(Command("clients"))
@@ -324,7 +346,6 @@ async def reset(message: types.Message):
     else:
         await message.answer("🧹 Память очищена.")
 
-# --- ОБРАБОТЧИКИ ---
 @dp.message(lambda message: message.document and message.document.mime_type == "application/pdf")
 async def handle_pdf(message: types.Message):
     user_id = message.from_user.id
@@ -420,7 +441,7 @@ async def process_text(message: types.Message, text: str, user_id: int, client_n
         await message.answer(f"Ошибка мозга: {e}")
 
 async def main():
-    init_db() # <--- Инициализация базы данных при запуске
+    init_db() 
     asyncio.create_task(daily_report_scheduler())
     await dp.start_polling(bot)
 
