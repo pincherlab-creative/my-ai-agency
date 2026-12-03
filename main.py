@@ -32,9 +32,10 @@ audio_client = OpenAI(api_key=GROQ_KEY, base_url="https://api.groq.com/openai/v1
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
+# ОБНОВЛЕННЫЙ ПРОМПТ (обращение к Боссу)
 SYSTEM_PROMPT = """Ты — PincherLab, цифровое рекламное агентство полного цикла. 
 Твоя команда: Менеджер (Даша), Креативный директор (Саша), Копирайтер (Паша), Арт-директор (Наташа), Дизайнер (Глаша).
-Отвечай профессионально, но живо."""
+Ты общаешься с Владельцем (Боссом). Отвечай профессионально, но живо, как крутая команда."""
 
 active_client = {}
 
@@ -215,7 +216,7 @@ async def list_clients(message: types.Message):
         await message.answer("Пока нет ни одного клиента.")
     else:
         client_list = "\n".join([f"• {f}" for f in files])
-        await message.answer(f"📁 Твои клиенты:\n{client_list}") # <--- Исправлено
+        await message.answer(f"📁 Твои клиенты:\n{client_list}")
 
 @dp.message(Command("new_client"))
 async def new_client(message: types.Message):
@@ -226,7 +227,7 @@ async def new_client(message: types.Message):
     client_name = parts[1].strip()
     active_client[message.from_user.id] = client_name
     save_history(client_name, [])
-    await message.answer(f"✅ Клиент {client_name} создан и выбран (база данных).")
+    await message.answer(f"✅ Клиент {client_name} создан и выбран.")
 
 @dp.message(Command("switch"))
 async def switch_client(message: types.Message):
@@ -323,14 +324,13 @@ async def get_ppt_report(message: types.Message):
 async def start(message: types.Message):
     active_client[message.from_user.id] = None
     await message.answer(
-        "👋 Привет! Я твое ИИ-агентство *PincherLab*.\n\n"
+        "👋 Привет, Босс! Я твое ИИ-агентство *PincherLab*.\n\n"
+        "Теперь я не требую выбирать клиента сразу. По умолчанию я в режиме 'Офис'.\n\n"
         "Команды:\n"
         "/new_client Имя — создать клиента\n"
-        "/switch Имя — переключиться\n"
+        "/switch Имя — переключиться на клиента\n"
         "/clients — список всех\n"
-        "/word — последний ответ в Word\n"
-        "/pdf — последний ответ в PDF\n"
-        "/ppt — последний ответ в PowerPoint\n"
+        "/word, /pdf, /ppt — документы\n"
         "/delete_client Имя — удалить",
         parse_mode="Markdown"
     )
@@ -347,10 +347,9 @@ async def reset(message: types.Message):
 @dp.message(lambda message: message.document and message.document.mime_type == "application/pdf")
 async def handle_pdf(message: types.Message):
     user_id = message.from_user.id
-    client_name = active_client.get(user_id)
+    client_name = active_client.get(user_id, "Агентство") # По умолчанию - Агентство
     if not client_name:
-        await message.answer("Сначала выбери клиента.")
-        return
+        client_name = "Агентство"
     
     await message.answer("📄 Читаю PDF-файл...")
     try:
@@ -376,10 +375,7 @@ async def handle_pdf(message: types.Message):
 @dp.message(lambda message: message.voice is not None)
 async def handle_voice(message: types.Message):
     user_id = message.from_user.id
-    client_name = active_client.get(user_id)
-    if not client_name:
-        await message.answer("Сначала выбери клиента.")
-        return
+    client_name = active_client.get(user_id, "Агентство") # По умолчанию - Агентство
         
     await message.answer("🎤 Слушаю голосовое...")
     try:
@@ -401,10 +397,8 @@ async def handle_voice(message: types.Message):
 @dp.message()
 async def handle_message(message: types.Message):
     user_id = message.from_user.id
-    client_name = active_client.get(user_id)
-    if not client_name:
-        await message.answer("Сначала выбери клиента (/new_client или /switch).")
-        return
+    # Если клиент не выбран, используем "Агентство" (Офис)
+    client_name = active_client.get(user_id, "Агентство")
     
     await message.answer("Даша (Менеджер) думает...")
     await process_text(message, message.text, user_id, client_name)
@@ -412,7 +406,7 @@ async def handle_message(message: types.Message):
 async def process_text(message: types.Message, text: str, user_id: int, client_name: str):
     try:
         knowledge = get_knowledge_base()
-        full_system_prompt = f"{SYSTEM_PROMPT}\n\nБаза знаний:\n{knowledge}\n\nКлиент: {client_name}"
+        full_system_prompt = f"{SYSTEM_PROMPT}\n\nБаза знаний:\n{knowledge}\n\nКонтекст: {client_name}"
         
         history = load_history(client_name)
         history = await summarize_history(client_name, history)
