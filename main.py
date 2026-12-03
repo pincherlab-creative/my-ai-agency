@@ -34,14 +34,19 @@ audio_client = OpenAI(api_key=GROQ_KEY, base_url="https://api.groq.com/openai/v1
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
-# --- РЕГИСТРАЦИЯ ШРИФТА ДЛЯ PDF ---
-# Ищем шрифт DejaVuSans в системе (он есть на большинстве Linux-серверов)
+# --- ПОИСК ШРИФТА ДЛЯ PDF ---
+PDF_FONT = 'Helvetica' # По умолчанию
 try:
+    # Пытаемся найти стандартный шрифт Linux (DejaVu), он обычно есть на серверах
     pdfmetrics.registerFont(TTFont('DejaVu', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'))
     PDF_FONT = 'DejaVu'
 except:
-    # Если не нашли, используем стандартный (русский может не работать)
-    PDF_FONT = 'Helvetica'
+    # Если не нашли, пробуем Roboto
+    try:
+        pdfmetrics.registerFont(TTFont('Roboto', 'Roboto-Regular.ttf'))
+        PDF_FONT = 'Roboto'
+    except:
+        pass
 
 SYSTEM_PROMPT = """Ты — PincherLab, цифровое рекламное агентство полного цикла. 
 Твоя команда: Менеджер (Даша), Креативный директор (Саша), Копирайтер (Паша), Арт-директор (Наташа), Дизайнер (Глаша).
@@ -128,7 +133,7 @@ def create_pdf_document(text: str, client_name: str) -> str:
     c = canvas.Canvas(file_path, pagesize=letter)
     width, height = letter
     
-    # Используем наш шрифт с поддержкой кириллицы
+    # Используем шрифт, который смогли найти
     c.setFont(PDF_FONT, 16) 
     c.drawString(50, height - 50, f"PincherLab: Коммерческое предложение для {client_name}")
     
