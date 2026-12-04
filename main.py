@@ -5,6 +5,8 @@ import random
 import asyncio
 import json
 import sqlite3
+import urllib.parse
+import aiohttp
 from datetime import datetime
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
@@ -32,7 +34,6 @@ audio_client = OpenAI(api_key=GROQ_KEY, base_url="https://api.groq.com/openai/v1
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
-# ОБНОВЛЕННЫЙ ПРОМПТ (обращение к Боссу)
 SYSTEM_PROMPT = """Ты — PincherLab, цифровое рекламное агентство полного цикла. 
 Твоя команда: Менеджер (Даша), Креативный директор (Саша), Копирайтер (Паша), Арт-директор (Наташа), Дизайнер (Глаша).
 Ты общаешься с Владельцем (Боссом). Отвечай профессионально, но живо, как крутая команда."""
@@ -118,7 +119,7 @@ def create_pdf_document(text: str, client_name: str) -> str:
     c = canvas.Canvas(file_path, pagesize=letter)
     width, height = letter
     c.setFont("Helvetica-Bold", 16)
-    c.drawString(50, height - 50, f"PincherLab: Коммерческое предложение для {client_name}")
+    c.drawString(50, height - 50, f"PincherLab: Offer for {client_name}")
     c.setFont("Helvetica", 11)
     text_object = c.beginText(50, height - 80)
     text_object.setLeading(14)
@@ -261,10 +262,7 @@ async def delete_client(message: types.Message):
 async def get_word_report(message: types.Message):
     await message.answer("📝 Готовлю документ Word...")
     user_id = message.from_user.id
-    client_name = active_client.get(user_id)
-    if not client_name:
-        await message.answer("Сначала выбери или создай клиента.")
-        return
+    client_name = active_client.get(user_id, "Агентство")
     
     history = load_history(client_name)
     if len(history) > 1:
@@ -274,16 +272,13 @@ async def get_word_report(message: types.Message):
         await message.answer_document(document, caption=f"Документ Word готов!")
         os.remove(file_path)
     else:
-        await message.answer("По этому клиенту пока нет ответов.")
+        await message.answer("Пока нет ответов для сохранения.")
 
 @dp.message(Command("pdf"))
 async def get_pdf_report(message: types.Message):
     await message.answer("📄 Готовлю красивое PDF-предложение...")
     user_id = message.from_user.id
-    client_name = active_client.get(user_id)
-    if not client_name:
-        await message.answer("Сначала выбери или создай клиента.")
-        return
+    client_name = active_client.get(user_id, "Агентство")
     
     history = load_history(client_name)
     if len(history) > 1:
@@ -296,16 +291,13 @@ async def get_pdf_report(message: types.Message):
         except Exception as e:
             await message.answer(f"Ошибка создания PDF: {e}")
     else:
-        await message.answer("По этому клиенту пока нет ответов.")
+        await message.answer("Пока нет ответов для сохранения.")
 
 @dp.message(Command("ppt"))
 async def get_ppt_report(message: types.Message):
     await message.answer("📊 Собираю презентацию...")
     user_id = message.from_user.id
-    client_name = active_client.get(user_id)
-    if not client_name:
-        await message.answer("Сначала выбери или создай клиента.")
-        return
+    client_name = active_client.get(user_id, "Агентство")
     
     history = load_history(client_name)
     if len(history) > 1:
@@ -313,19 +305,19 @@ async def get_ppt_report(message: types.Message):
         try:
             file_path = create_presentation(last_answer, client_name)
             document = FSInputFile(file_path, filename=f"{client_name}_Presentation.pptx")
-            await message.answer_document(document, caption=f"Презентация для {client_name} готова! 📊")
+            await message.answer_document(document, caption=f"Презентация готова! 📊")
             os.remove(file_path)
         except Exception as e:
             await message.answer(f"Ошибка создания PPTX: {e}")
     else:
-        await message.answer("По этому клиенту пока нет ответов. Сначала попроси Сашу написать стратегию.")
+        await message.answer("Пока нет ответов для сохранения.")
 
 @dp.message(Command("start"))
 async def start(message: types.Message):
     active_client[message.from_user.id] = None
     await message.answer(
         "👋 Привет, Босс! Я твое ИИ-агентство *PincherLab*.\n\n"
-        "Теперь я не требую выбирать клиента сразу. По умолчанию я в режиме 'Офис'.\n\n"
+        "Я работаю в режиме 'Офис', если не выбран клиент.\n\n"
         "Команды:\n"
         "/new_client Имя — создать клиента\n"
         "/switch Имя — переключиться на клиента\n"
@@ -337,19 +329,14 @@ async def start(message: types.Message):
 
 @dp.message(Command("reset"))
 async def reset(message: types.Message):
-    client_name = active_client.get(message.from_user.id)
-    if client_name:
-        save_history(client_name, [])
-        await message.answer(f"🧹 Память клиента {client_name} очищена.")
-    else:
-        await message.answer("🧹 Память очищена.")
+    client_name = active_client.get(message.from_user.id, "Агентство")
+    save_history(client_name, [])
+    await message.answer(f"🧹 Память очищена.")
 
 @dp.message(lambda message: message.document and message.document.mime_type == "application/pdf")
 async def handle_pdf(message: types.Message):
     user_id = message.from_user.id
-    client_name = active_client.get(user_id, "Агентство") # По умолчанию - Агентство
-    if not client_name:
-        client_name = "Агентство"
+    client_name = active_client.get(user_id, "Агентство")
     
     await message.answer("📄 Читаю PDF-файл...")
     try:
@@ -375,7 +362,7 @@ async def handle_pdf(message: types.Message):
 @dp.message(lambda message: message.voice is not None)
 async def handle_voice(message: types.Message):
     user_id = message.from_user.id
-    client_name = active_client.get(user_id, "Агентство") # По умолчанию - Агентство
+    client_name = active_client.get(user_id, "Агентство")
         
     await message.answer("🎤 Слушаю голосовое...")
     try:
@@ -397,11 +384,50 @@ async def handle_voice(message: types.Message):
 @dp.message()
 async def handle_message(message: types.Message):
     user_id = message.from_user.id
-    # Если клиент не выбран, используем "Агентство" (Офис)
     client_name = active_client.get(user_id, "Агентство")
     
-    await message.answer("Даша (Менеджер) думает...")
-    await process_text(message, message.text, user_id, client_name)
+    text = message.text.lower()
+    
+    if "нарисуй" in text or "сгенерируй" in text or "визуал" in text:
+        await message.answer("🎨 Наташа (Арт-директор) придумывает концепт...")
+        prompt_for_ai = f"Создай детальный промпт на английском для нейросети-художника (без текста на картинке). Запрос: {message.text}. Ответь только английским текстом промпта."
+        try:
+            response = client.chat.completions.create(
+                model="deepseek-chat",
+                messages=[{"role": "user", "content": prompt_for_ai}]
+            )
+            english_prompt = response.choices[0].message.content.strip()
+            encoded_prompt = urllib.parse.quote(english_prompt)
+            image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=1024&nologo=true&model=flux"
+            
+            async with aiohttp.ClientSession() as session:
+                async with session.get(image_url, timeout=60) as resp:
+                    if resp.status == 200:
+                        img_data = await resp.read()
+                        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as temp_img:
+                            temp_img.write(img_data)
+                            temp_img_name = temp_img.name
+                        
+                        photo = FSInputFile(temp_img_name, filename="concept.jpg")
+                        await message.answer_photo(
+                            photo=photo, 
+                            caption=f"Визуальный концепт от Наташи готов! 🎨\n\n_Промпт: {english_prompt}_", 
+                            parse_mode="Markdown"
+                        )
+                        os.remove(temp_img_name)
+                    else:
+                        await message.answer("Не удалось скачать картинку. Попробуй еще раз.")
+            
+            history = load_history(client_name)
+            history.append({"role": "user", "content": message.text})
+            history.append({"role": "assistant", "content": f"[Сгенерирован визуал] {english_prompt}"})
+            save_history(client_name, history)
+            
+        except Exception as e:
+            await message.answer(f"Ошибка рисования: {e}")
+    else:
+        await message.answer("Даша (Менеджер) думает...")
+        await process_text(message, message.text, user_id, client_name)
 
 async def process_text(message: types.Message, text: str, user_id: int, client_name: str):
     try:
