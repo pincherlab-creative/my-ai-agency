@@ -1,6 +1,5 @@
 aiogram
 openai
-python-dotenv
 pypdf
 python-docx
 reportlab
