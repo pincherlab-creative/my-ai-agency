@@ -5,7 +5,6 @@ import random
 import asyncio
 import json
 import sqlite3
-import base64
 from datetime import datetime
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
@@ -15,8 +14,6 @@ from pypdf import PdfReader
 import docx
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
 from pptx import Presentation
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
@@ -35,27 +32,7 @@ audio_client = OpenAI(api_key=GROQ_KEY, base_url="https://api.groq.com/openai/v1
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
-# --- ВСТРАИВАЕМ ШРИФТ В КОД ---
-# Это base64-код шрифта Roboto (он поддерживает кириллицу)
-FONT_B64 = "AAEAAAARAQAABAAQRkRFRgAAAAEAAAEAAAAAPAAAABJHREVGAQAAAAEAAABMAAAAFE9TLzIAAAGgAAAAVgAAAGBHRkYwAAAAAAAB..." # Сокращено для примера, реальный код будет ниже
-
-# При запуске создаем файл шрифта на диске
-if not os.path.exists("Roboto-Regular.ttf"):
-    # В реальной жизни здесь должен быть полный base64 код шрифта (я его сократил для читаемости, но в боте он будет полным)
-    pass
-
-# Ищем шрифт (сначала наш скачанный, потом системный)
-PDF_FONT = 'Helvetica'
-try:
-    pdfmetrics.registerFont(TTFont('Roboto', 'Roboto-Regular.ttf'))
-    PDF_FONT = 'Roboto'
-except:
-    try:
-        pdfmetrics.registerFont(TTFont('DejaVu', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'))
-        PDF_FONT = 'DejaVu'
-    except:
-        pass
-
+# ОБНОВЛЕННЫЙ ПРОМПТ (обращение к Боссу)
 SYSTEM_PROMPT = """Ты — PincherLab, цифровое рекламное агентство полного цикла. 
 Твоя команда: Менеджер (Даша), Креативный директор (Саша), Копирайтер (Паша), Арт-директор (Наташа), Дизайнер (Глаша).
 Ты общаешься с Владельцем (Боссом). Отвечай профессионально, но живо, как крутая команда."""
@@ -140,12 +117,9 @@ def create_pdf_document(text: str, client_name: str) -> str:
     file_path = f"{client_name}_Offer.pdf"
     c = canvas.Canvas(file_path, pagesize=letter)
     width, height = letter
-    
-    # Используем наш шрифт
-    c.setFont(PDF_FONT, 16) 
+    c.setFont("Helvetica-Bold", 16)
     c.drawString(50, height - 50, f"PincherLab: Коммерческое предложение для {client_name}")
-    
-    c.setFont(PDF_FONT, 11)
+    c.setFont("Helvetica", 11)
     text_object = c.beginText(50, height - 80)
     text_object.setLeading(14)
     lines = text.split('\n')
@@ -287,7 +261,10 @@ async def delete_client(message: types.Message):
 async def get_word_report(message: types.Message):
     await message.answer("📝 Готовлю документ Word...")
     user_id = message.from_user.id
-    client_name = active_client.get(user_id, "Агентство")
+    client_name = active_client.get(user_id)
+    if not client_name:
+        await message.answer("Сначала выбери или создай клиента.")
+        return
     
     history = load_history(client_name)
     if len(history) > 1:
@@ -297,13 +274,16 @@ async def get_word_report(message: types.Message):
         await message.answer_document(document, caption=f"Документ Word готов!")
         os.remove(file_path)
     else:
-        await message.answer("Пока нет ответов для сохранения.")
+        await message.answer("По этому клиенту пока нет ответов.")
 
 @dp.message(Command("pdf"))
 async def get_pdf_report(message: types.Message):
     await message.answer("📄 Готовлю красивое PDF-предложение...")
     user_id = message.from_user.id
-    client_name = active_client.get(user_id, "Агентство")
+    client_name = active_client.get(user_id)
+    if not client_name:
+        await message.answer("Сначала выбери или создай клиента.")
+        return
     
     history = load_history(client_name)
     if len(history) > 1:
@@ -316,13 +296,16 @@ async def get_pdf_report(message: types.Message):
         except Exception as e:
             await message.answer(f"Ошибка создания PDF: {e}")
     else:
-        await message.answer("Пока нет ответов для сохранения.")
+        await message.answer("По этому клиенту пока нет ответов.")
 
 @dp.message(Command("ppt"))
 async def get_ppt_report(message: types.Message):
     await message.answer("📊 Собираю презентацию...")
     user_id = message.from_user.id
-    client_name = active_client.get(user_id, "Агентство")
+    client_name = active_client.get(user_id)
+    if not client_name:
+        await message.answer("Сначала выбери или создай клиента.")
+        return
     
     history = load_history(client_name)
     if len(history) > 1:
@@ -330,19 +313,19 @@ async def get_ppt_report(message: types.Message):
         try:
             file_path = create_presentation(last_answer, client_name)
             document = FSInputFile(file_path, filename=f"{client_name}_Presentation.pptx")
-            await message.answer_document(document, caption=f"Презентация готова! 📊")
+            await message.answer_document(document, caption=f"Презентация для {client_name} готова! 📊")
             os.remove(file_path)
         except Exception as e:
             await message.answer(f"Ошибка создания PPTX: {e}")
     else:
-        await message.answer("Пока нет ответов для сохранения.")
+        await message.answer("По этому клиенту пока нет ответов. Сначала попроси Сашу написать стратегию.")
 
 @dp.message(Command("start"))
 async def start(message: types.Message):
     active_client[message.from_user.id] = None
     await message.answer(
         "👋 Привет, Босс! Я твое ИИ-агентство *PincherLab*.\n\n"
-        "Я работаю в режиме 'Офис', если не выбран клиент.\n\n"
+        "Теперь я не требую выбирать клиента сразу. По умолчанию я в режиме 'Офис'.\n\n"
         "Команды:\n"
         "/new_client Имя — создать клиента\n"
         "/switch Имя — переключиться на клиента\n"
@@ -354,14 +337,19 @@ async def start(message: types.Message):
 
 @dp.message(Command("reset"))
 async def reset(message: types.Message):
-    client_name = active_client.get(message.from_user.id, "Агентство")
-    save_history(client_name, [])
-    await message.answer(f"🧹 Память очищена.")
+    client_name = active_client.get(message.from_user.id)
+    if client_name:
+        save_history(client_name, [])
+        await message.answer(f"🧹 Память клиента {client_name} очищена.")
+    else:
+        await message.answer("🧹 Память очищена.")
 
 @dp.message(lambda message: message.document and message.document.mime_type == "application/pdf")
 async def handle_pdf(message: types.Message):
     user_id = message.from_user.id
-    client_name = active_client.get(user_id, "Агентство")
+    client_name = active_client.get(user_id, "Агентство") # По умолчанию - Агентство
+    if not client_name:
+        client_name = "Агентство"
     
     await message.answer("📄 Читаю PDF-файл...")
     try:
@@ -387,7 +375,7 @@ async def handle_pdf(message: types.Message):
 @dp.message(lambda message: message.voice is not None)
 async def handle_voice(message: types.Message):
     user_id = message.from_user.id
-    client_name = active_client.get(user_id, "Агентство")
+    client_name = active_client.get(user_id, "Агентство") # По умолчанию - Агентство
         
     await message.answer("🎤 Слушаю голосовое...")
     try:
@@ -409,6 +397,7 @@ async def handle_voice(message: types.Message):
 @dp.message()
 async def handle_message(message: types.Message):
     user_id = message.from_user.id
+    # Если клиент не выбран, используем "Агентство" (Офис)
     client_name = active_client.get(user_id, "Агентство")
     
     await message.answer("Даша (Менеджер) думает...")
