@@ -3,4 +3,6 @@ openai
 python-dotenv
 pypdf
 python-docx
+reportlab
 python-pptx
+aiohttp
